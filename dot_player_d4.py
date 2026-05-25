@@ -254,6 +254,12 @@ BOSS_INTERVAL_S       = 210 * 60         # 3 ore e 30 minuti (12600 secondi)
 WB_ANCHOR_UTC         = 1779458400       
 WB_SHOW_THRESHOLD_S   = 60 * 60          # Mostra il timer a schermo 60 minuti prima dello spawn
 
+LEGION_INTERVAL_S     = 25 * 60          # 25 minuti (1500 secondi)
+# Anchor calcolato dall'ultima apparizione alle 19:30 italiane (17:30 UTC) del 25 Maggio 2026
+# 19:30 CEST = 17:30 UTC -> 25 Maggio 2026 17:30:00 UTC
+LEGION_ANCHOR_UTC     = 1779730200       
+LG_SHOW_THRESHOLD_S   = 30 * 60          # Mostra il timer a schermo 30 minuti prima dello spawn
+
 _TIMER_ORANGE = "#FF8C00"
 _TIMER_RED    = "#FF3333"
 _TIMER_YELLOW = "#FFFF33"
@@ -274,6 +280,13 @@ def _wb_next_spawn(now_utc: float):
     if seconds_since_last == 0:
         return 0
     return BOSS_INTERVAL_S - seconds_since_last
+
+def _lg_next_spawn(now_utc: float):
+    """Ritorna i secondi mancanti alla prossima Legions spawn basato sull'anchor."""
+    seconds_since_last = (now_utc - LEGION_ANCHOR_UTC) % LEGION_INTERVAL_S
+    if seconds_since_last == 0:
+        return 0
+    return LEGION_INTERVAL_S - seconds_since_last
 
 def _fmt_countdown(seconds: float) -> str:
     seconds = max(0, int(seconds))
@@ -346,16 +359,21 @@ class D4TimersOverlay:
         self._root        = None
         self._lbl_ht      = None
         self._lbl_wb      = None
+        self._lbl_lg      = None
         self._running     = True
         self._show_wb     = False
         self._show_ht     = False   # visibilità label helltide
+        self._show_lg     = False   # visibilità label legions
         self._game_active = False   # stato gioco (da set_visible)
         self._alert_played = False
         self.wb_alert_volume = 0
         self.wb_alert_warning = 0
         self.ht_alert_volume  = 0
         self.ht_alert_warning = 0   # secondi: negativo = preavviso (anticipa), positivo = delay (ritarda)
+        self.lg_alert_volume = 0
+        self.lg_alert_warning = 0   # secondi: negativo = preavviso (anticipa), positivo = delay (ritarda)
         self._ht_alert_played = False
+        self._lg_alert_played = False
         threading.Thread(target=self._tk_thread, daemon=True).start()
 
     def _tk_thread(self):
@@ -379,9 +397,11 @@ class D4TimersOverlay:
 
         self._lbl_wb = tk.Label(root, text="World Boss: 00:00", font=FONT, fg=_TIMER_ORANGE, bg=_TRANS_COLOR, anchor="w")
 
+        self._lbl_lg = tk.Label(root, text="Legions: 00:00", font=FONT, fg="#FFD700", bg=_TRANS_COLOR, anchor="w")
+
         def _update_window_visibility():
             """Mostra/nasconde la root in base allo stato gioco E ai timer attivi."""
-            any_shown = self._show_ht or self._show_wb
+            any_shown = self._show_ht or self._show_wb or self._show_lg
             want = self._game_active and any_shown
             if want == self._visible:
                 return
@@ -487,6 +507,35 @@ class D4TimersOverlay:
             if show_wb:
                 self._lbl_wb.config(text=wb_text)
 
+            # --- Legions Countdown ---
+            lg_secs = _lg_next_spawn(now_utc)
+
+            # Reset flag quando il timer è lontano dalla soglia
+            if lg_secs > (self.lg_alert_warning + 10):
+                self._lg_alert_played = False
+
+            # Riproduzione alert al preavviso impostato (solo se volume > 0)
+            if 0 < lg_secs <= self.lg_alert_warning and not self._lg_alert_played and self.lg_alert_volume > 0:
+                self._lg_alert_played = True
+                lg_alert_path = resource_path("lg_alert.wav")
+                if os.path.exists(lg_alert_path):
+                    threading.Thread(target=lambda: _play_wav_with_volume(lg_alert_path, self.lg_alert_volume), daemon=True).start()
+
+            # --- Visibilità label Legions ---
+            show_lg = self.lg_alert_volume > 0 and lg_secs <= LG_SHOW_THRESHOLD_S
+            lg_text = f"Legions: {_fmt_countdown(lg_secs)}"
+
+            if show_lg != self._show_lg:
+                self._show_lg = show_lg
+                if show_lg:
+                    self._lbl_lg.pack(fill="x", padx=PAD_X, pady=(0, PAD_Y))
+                else:
+                    self._lbl_lg.pack_forget()
+                _update_window_visibility()
+
+            if show_lg:
+                self._lbl_lg.config(text=lg_text)
+
             root.after(500, _tick)
 
         _tick()
@@ -496,7 +545,7 @@ class D4TimersOverlay:
         if self._root is None:
             return
         self._game_active = visible
-        any_shown = self._show_ht or self._show_wb
+        any_shown = self._show_ht or self._show_wb or self._show_lg
         want = visible and any_shown
         if want == self._visible:
             return
@@ -797,6 +846,8 @@ class DotController:
         self.wb_alert_warning     = 0
         self.ht_alert_volume      = 0
         self.ht_alert_warning     = 0
+        self.lg_alert_volume      = 0
+        self.lg_alert_warning     = 0
 
         if os.path.exists(config_path):
             try:
@@ -817,6 +868,8 @@ class DotController:
                     self.wb_alert_warning = _get_int("wb_alert_warning", 0) * 60
                     self.ht_alert_volume  = max(0, min(200, _get_int("ht_alert_volume", 0)))
                     self.ht_alert_warning = _get_int("ht_alert_warning", 0) * 60
+                    self.lg_alert_volume  = max(0, min(200, _get_int("lg_alert_volume", 0)))
+                    self.lg_alert_warning = _get_int("lg_alert_warning", 0) * 60
 
                     main_key_str   = config.get("Settings", "macro_main_key",   fallback="").lower().strip()
                     press_keys_str = config.get("Settings", "macro_press_keys", fallback="").lower().strip()
@@ -849,6 +902,8 @@ class DotController:
             self._d4_timers.wb_alert_warning = self.wb_alert_warning
             self._d4_timers.ht_alert_volume  = self.ht_alert_volume
             self._d4_timers.ht_alert_warning = self.ht_alert_warning
+            self._d4_timers.lg_alert_volume  = self.lg_alert_volume
+            self._d4_timers.lg_alert_warning = self.lg_alert_warning
 
         self._last_sq_count    = -1
         self._last_ellipse_off = None
@@ -869,12 +924,14 @@ class DotController:
         current = getattr(self, attr, 0)
         new_val = 0 if current > 0 else 100
         self._save_ini(ini_key, new_val, attr)
-        # Propaga ai timer se è un alert di helltide o world boss
+        # Propaga ai timer se è un alert di helltide, world boss o legions
         if hasattr(self, '_d4_timers'):
             if attr == 'ht_alert_volume':
                 self._d4_timers.ht_alert_volume = new_val
             elif attr == 'wb_alert_volume':
                 self._d4_timers.wb_alert_volume = new_val
+            elif attr == 'lg_alert_volume':
+                self._d4_timers.lg_alert_volume = new_val
 
     def _pixel_check_loop(self):
         TOL = 15
@@ -1182,6 +1239,8 @@ class DotController:
             item('Alerts', pystray.Menu(
                 item('Helltide',    lambda icon, it: self._toggle_alert("ht_alert_volume",  "ht_alert_volume"),  checked=lambda it: self.ht_alert_volume  > 0),
                 item('World Boss',  lambda icon, it: self._toggle_alert("wb_alert_volume",  "wb_alert_volume"),  checked=lambda it: self.wb_alert_volume  > 0),
+                item('Legions',     lambda icon, it: self._toggle_alert("lg_alert_volume",  "lg_alert_volume"),  checked=lambda it: self.lg_alert_volume  > 0),
+                pystray.Menu.SEPARATOR,
                 item('Hit Damage',  lambda icon, it: self._toggle_alert("dam_volume",        "dam_volume"),        checked=lambda it: self.dam_volume        > 0),
             )),
             item('Ellipse dot', pystray.Menu(
